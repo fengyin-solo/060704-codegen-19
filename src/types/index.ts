@@ -236,3 +236,26 @@ export const TIME_PERIOD_NAMES: Record<TimePeriod, string> = {
   [TimePeriod.YEAR]: '年度珍藏',
   [TimePeriod.ALL]: '全部时光'
 }
+
+export interface PublishQueueItem {
+  id: string
+  diaryId: string
+  queueId: string
+  order: number
+  publishAt: number | null
+  status: 'pending' | 'scheduled' | 'published' | 'cancelled'
+  createdAt: number
+  publishedAt: number | null
+}
+
+export interface PublishQueue {
+  id: string
+  ownerId: string
+  name: string
+  description: string | null
+  items: PublishQueueItem[]
+  createdAt: number
+  updatedAt: number
+  isActive: boolean
+  intervalBetweenItems: number | null
+}

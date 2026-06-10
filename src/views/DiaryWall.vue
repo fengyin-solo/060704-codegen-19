@@ -9,6 +9,7 @@ import { globalTimeline } from '@/engine/Timeline'
 import TimelineControl from '@/components/timeline/TimelineControl.vue'
 import DiaryCard from '@/components/diary/DiaryCard.vue'
 import CreateDiaryModal from '@/components/diary/CreateDiaryModal.vue'
+import PublishQueueManager from '@/components/diary/PublishQueueManager.vue'
 import type { DiaryState } from '@/types'
 import { STATE_NAMES, STATE_COLORS } from '@/types'
 
@@ -18,6 +19,7 @@ const userStore = useUserStore()
 const diaryStore = useDiaryStore()
 
 const showCreateModal = ref(false)
+const showPublishQueueManager = ref(false)
 const filterState = ref<DiaryState | 'all'>('all')
 const { isOwner } = useDiary()
 
@@ -98,13 +100,22 @@ onMounted(() => {
         </p>
       </div>
       
-      <button
-        v-if="canCreate"
-        class="btn-pixel text-diary-fresh border-diary-fresh"
-        @click="showCreateModal = true"
-      >
-        ✏️ 写新日记
-      </button>
+      <div class="flex gap-2">
+        <button
+          v-if="canCreate"
+          class="btn-pixel text-blue-400 border-blue-400"
+          @click="showPublishQueueManager = true"
+        >
+          📋 预约发布
+        </button>
+        <button
+          v-if="canCreate"
+          class="btn-pixel text-diary-fresh border-diary-fresh"
+          @click="showCreateModal = true"
+        >
+          ✏️ 写新日记
+        </button>
+      </div>
     </div>
     
     <TimelineControl />
@@ -153,6 +164,11 @@ onMounted(() => {
       v-if="showCreateModal"
       @close="showCreateModal = false"
       @created="handleDiaryCreated"
+    />
+    
+    <PublishQueueManager
+      v-if="showPublishQueueManager"
+      @close="showPublishQueueManager = false"
     />
   </div>
 </template>

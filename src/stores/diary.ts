@@ -3,7 +3,7 @@ import { ref, computed } from 'vue'
 import type { 
   Diary, DiaryState, PipelineStep, ArchivedDiary, ArchiveReason, 
   RepairRecord, User, GalleryHall, GallerySection, GalleryCategory,
-  Exhibit, DiarySchedule
+  Exhibit, DiarySchedule, PublishQueue, PublishQueueItem
 } from '@/types'
 import { 
   DiaryState as DS, ArchiveReason as AR, 
@@ -29,6 +29,8 @@ export const useDiaryStore = defineStore('diary', () => {
   const diaries = ref<Diary[]>([])
   const archivedDiaries = ref<ArchivedDiary[]>([])
   const stateMachines = ref<Map<string, StateMachine>>(new Map())
+  const publishQueues = ref<PublishQueue[]>([])
+  let publishQueueTimer: number | null = null
 
   const currentUserDiaries = computed(() => {
     const userStore = getUserStore()
@@ -42,14 +44,27 @@ export const useDiaryStore = defineStore('diary', () => {
     return archivedDiaries.value.filter(ad => ad.diary.ownerId === userId)
   })
 
+  const currentUserPublishQueues = computed(() => {
+    const userStore = getUserStore()
+    const userId = userStore.currentUserId || userStore.visitingUserId
+    return publishQueues.value.filter(q => q.ownerId === userId)
+  })
+
+  const activePublishQueues = computed(() => {
+    return currentUserPublishQueues.value.filter(q => q.isActive)
+  })
+
   function init() {
     diaries.value = storage.getDiaries()
     archivedDiaries.value = storage.getArchivedDiaries()
+    publishQueues.value = storage.getPublishQueues()
     
     const userStore = getUserStore()
     if (userStore.currentUserId && diaries.value.length === 0 && archivedDiaries.value.length === 0) {
       setTimeout(() => createSampleDiaries(), 100)
     }
+    
+    startPublishQueueProcessor()
   }
 
   function archiveDiary(diaryId: string, reason: ArchiveReason): void {
@@ -732,11 +747,322 @@ export const useDiaryStore = defineStore('diary', () => {
     }
   }
 
+  function createPublishQueue(
+    ownerId: string,
+    name: string,
+    description: string | null = null,
+    intervalBetweenItems: number | null = null
+  ): PublishQueue {
+    const now = globalTimeline.getTime()
+    const queue: PublishQueue = {
+      id: generateId(),
+      ownerId,
+      name,
+      description,
+      items: [],
+      createdAt: now,
+      updatedAt: now,
+      isActive: true,
+      intervalBetweenItems
+    }
+    publishQueues.value.push(queue)
+    storage.savePublishQueues(publishQueues.value)
+    return queue
+  }
+
+  function updatePublishQueue(queueId: string, updates: Partial<PublishQueue>): void {
+    const index = publishQueues.value.findIndex(q => q.id === queueId)
+    if (index !== -1) {
+      publishQueues.value[index] = {
+        ...publishQueues.value[index],
+        ...updates,
+        updatedAt: globalTimeline.getTime()
+      }
+      storage.savePublishQueues(publishQueues.value)
+    }
+  }
+
+  function deletePublishQueue(queueId: string): void {
+    const queue = publishQueues.value.find(q => q.id === queueId)
+    if (queue) {
+      queue.items.forEach(item => {
+        if (item.status !== 'published') {
+          const diary = getDiaryById(item.diaryId)
+          if (diary && diary.state === DS.SCHEDULED) {
+            updateDiarySchedule(item.diaryId, { publishAt: null })
+          }
+        }
+      })
+    }
+    publishQueues.value = publishQueues.value.filter(q => q.id !== queueId)
+    storage.savePublishQueues(publishQueues.value)
+  }
+
+  function getPublishQueueById(queueId: string): PublishQueue | undefined {
+    return publishQueues.value.find(q => q.id === queueId)
+  }
+
+  function addDiaryToQueue(
+    queueId: string,
+    diaryId: string,
+    publishAt: number | null = null
+  ): PublishQueueItem | null {
+    const queue = getPublishQueueById(queueId)
+    const diary = getDiaryById(diaryId)
+    if (!queue || !diary) return null
+
+    const existingItem = queue.items.find(i => i.diaryId === diaryId && i.status !== 'cancelled')
+    if (existingItem) return null
+
+    const now = globalTimeline.getTime()
+    const maxOrder = queue.items.reduce((max, i) => Math.max(max, i.order), -1)
+    const item: PublishQueueItem = {
+      id: generateId(),
+      diaryId,
+      queueId,
+      order: maxOrder + 1,
+      publishAt,
+      status: publishAt ? 'scheduled' : 'pending',
+      createdAt: now,
+      publishedAt: null
+    }
+
+    queue.items.push(item)
+    queue.updatedAt = now
+
+    if (publishAt) {
+      updateDiarySchedule(diaryId, { publishAt })
+    } else if (diary.state !== DS.SCHEDULED) {
+      updateDiary(diaryId, { state: DS.SCHEDULED })
+    }
+
+    recalculateQueuePublishTimes(queueId)
+    storage.savePublishQueues(publishQueues.value)
+    return item
+  }
+
+  function removeDiaryFromQueue(queueId: string, diaryId: string): void {
+    const queue = getPublishQueueById(queueId)
+    if (!queue) return
+
+    const itemIndex = queue.items.findIndex(
+      i => i.diaryId === diaryId && i.status !== 'published'
+    )
+    if (itemIndex === -1) return
+
+    const item = queue.items[itemIndex]
+    queue.items.splice(itemIndex, 1)
+    queue.items.forEach((i, idx) => { i.order = idx })
+    queue.updatedAt = globalTimeline.getTime()
+
+    const diary = getDiaryById(diaryId)
+    if (diary && diary.state === DS.SCHEDULED && item.status !== 'published') {
+      updateDiarySchedule(diaryId, { publishAt: null })
+    }
+
+    recalculateQueuePublishTimes(queueId)
+    storage.savePublishQueues(publishQueues.value)
+  }
+
+  function reorderQueueItem(
+    queueId: string,
+    diaryId: string,
+    newOrder: number
+  ): void {
+    const queue = getPublishQueueById(queueId)
+    if (!queue) return
+
+    const item = queue.items.find(i => i.diaryId === diaryId)
+    if (!item) return
+
+    const oldOrder = item.order
+    if (oldOrder === newOrder) return
+
+    queue.items.forEach(i => {
+      if (oldOrder < newOrder) {
+        if (i.order > oldOrder && i.order <= newOrder) {
+          i.order--
+        }
+      } else {
+        if (i.order >= newOrder && i.order < oldOrder) {
+          i.order++
+        }
+      }
+    })
+    item.order = newOrder
+    queue.updatedAt = globalTimeline.getTime()
+
+    recalculateQueuePublishTimes(queueId)
+    storage.savePublishQueues(publishQueues.value)
+  }
+
+  function setQueueItemPublishTime(
+    queueId: string,
+    diaryId: string,
+    publishAt: number | null
+  ): void {
+    const queue = getPublishQueueById(queueId)
+    if (!queue) return
+
+    const item = queue.items.find(i => i.diaryId === diaryId)
+    if (!item) return
+
+    item.publishAt = publishAt
+    item.status = publishAt ? 'scheduled' : 'pending'
+    queue.updatedAt = globalTimeline.getTime()
+
+    if (publishAt) {
+      updateDiarySchedule(diaryId, { publishAt })
+    }
+
+    recalculateQueuePublishTimes(queueId)
+    storage.savePublishQueues(publishQueues.value)
+  }
+
+  function recalculateQueuePublishTimes(queueId: string): void {
+    const queue = getPublishQueueById(queueId)
+    if (!queue || !queue.intervalBetweenItems) return
+
+    const sortedItems = [...queue.items]
+      .filter(i => i.status !== 'cancelled' && i.status !== 'published')
+      .sort((a, b) => a.order - b.order)
+
+    if (sortedItems.length === 0) return
+
+    let baseTime: number
+    const firstScheduled = sortedItems.find(i => i.publishAt !== null)
+    if (firstScheduled && firstScheduled.publishAt) {
+      baseTime = firstScheduled.publishAt
+      const startIndex = sortedItems.indexOf(firstScheduled)
+      for (let i = startIndex + 1; i < sortedItems.length; i++) {
+        if (!sortedItems[i].publishAt) {
+          const calculatedTime = baseTime + queue.intervalBetweenItems * (i - startIndex)
+          sortedItems[i].publishAt = calculatedTime
+          sortedItems[i].status = 'scheduled'
+          updateDiarySchedule(sortedItems[i].diaryId, { publishAt: calculatedTime })
+        }
+      }
+      for (let i = startIndex - 1; i >= 0; i--) {
+        if (!sortedItems[i].publishAt) {
+          const calculatedTime = baseTime - queue.intervalBetweenItems * (startIndex - i)
+          sortedItems[i].publishAt = calculatedTime
+          sortedItems[i].status = 'scheduled'
+          updateDiarySchedule(sortedItems[i].diaryId, { publishAt: calculatedTime })
+        }
+      }
+    }
+  }
+
+  function getDiariesAvailableForQueue(userId: string): Diary[] {
+    const queuedDiaryIds = new Set(
+      publishQueues.value
+        .filter(q => q.ownerId === userId)
+        .flatMap(q => q.items.filter(i => i.status !== 'published' && i.status !== 'cancelled').map(i => i.diaryId))
+    )
+    return getDiariesByUser(userId).filter(d => 
+      !queuedDiaryIds.has(d.id) && 
+      d.state !== DS.DEAD
+    )
+  }
+
+  function getQueueForDiary(diaryId: string): PublishQueue | undefined {
+    return publishQueues.value.find(q =>
+      q.items.some(i => i.diaryId === diaryId && i.status !== 'cancelled')
+    )
+  }
+
+  function getSortedQueueItems(queueId: string): PublishQueueItem[] {
+    const queue = getPublishQueueById(queueId)
+    if (!queue) return []
+    return [...queue.items].sort((a, b) => a.order - b.order)
+  }
+
+  function processPublishQueues(): void {
+    const now = globalTimeline.getTime()
+
+    publishQueues.value.forEach(queue => {
+      if (!queue.isActive) return
+
+      queue.items.forEach(item => {
+        if (item.status === 'scheduled' && item.publishAt && item.publishAt <= now) {
+          const diary = getDiaryById(item.diaryId)
+          if (diary && diary.state === DS.SCHEDULED) {
+            checkAndTransition(item.diaryId)
+            item.status = 'published'
+            item.publishedAt = now
+            queue.updatedAt = now
+          } else if (diary && diary.state !== DS.SCHEDULED) {
+            item.status = 'published'
+            item.publishedAt = now
+            queue.updatedAt = now
+          }
+        }
+      })
+    })
+
+    storage.savePublishQueues(publishQueues.value)
+  }
+
+  function startPublishQueueProcessor(): void {
+    if (publishQueueTimer !== null) return
+    publishQueueTimer = window.setInterval(processPublishQueues, 500)
+  }
+
+  function stopPublishQueueProcessor(): void {
+    if (publishQueueTimer !== null) {
+      clearInterval(publishQueueTimer)
+      publishQueueTimer = null
+    }
+  }
+
+  function publishQueueItemNow(queueId: string, diaryId: string): void {
+    const queue = getPublishQueueById(queueId)
+    if (!queue) return
+
+    const item = queue.items.find(i => i.diaryId === diaryId)
+    if (!item || item.status === 'published' || item.status === 'cancelled') return
+
+    const now = globalTimeline.getTime()
+    item.publishAt = now
+    item.status = 'published'
+    item.publishedAt = now
+    queue.updatedAt = now
+
+    const diary = getDiaryById(diaryId)
+    if (diary && diary.state === DS.SCHEDULED) {
+      updateDiarySchedule(diaryId, { publishAt: now })
+      checkAndTransition(diaryId)
+    }
+
+    storage.savePublishQueues(publishQueues.value)
+  }
+
+  function cancelQueueItem(queueId: string, diaryId: string): void {
+    const queue = getPublishQueueById(queueId)
+    if (!queue) return
+
+    const item = queue.items.find(i => i.diaryId === diaryId)
+    if (!item || item.status === 'published') return
+
+    item.status = 'cancelled'
+    queue.updatedAt = globalTimeline.getTime()
+
+    const diary = getDiaryById(diaryId)
+    if (diary && diary.state === DS.SCHEDULED) {
+      updateDiarySchedule(diaryId, { publishAt: null })
+    }
+
+    storage.savePublishQueues(publishQueues.value)
+  }
+
   return {
     diaries,
     archivedDiaries,
+    publishQueues,
     currentUserDiaries,
     currentUserArchivedDiaries,
+    currentUserPublishQueues,
+    activePublishQueues,
     publicDiaries,
     init,
     createDiary,
@@ -759,6 +1085,22 @@ export const useDiaryStore = defineStore('diary', () => {
     getExhibits,
     updateDiarySchedule,
     isDiaryVisibleToUser,
-    getDiaryScheduleStatus
+    getDiaryScheduleStatus,
+    createPublishQueue,
+    updatePublishQueue,
+    deletePublishQueue,
+    getPublishQueueById,
+    addDiaryToQueue,
+    removeDiaryFromQueue,
+    reorderQueueItem,
+    setQueueItemPublishTime,
+    getDiariesAvailableForQueue,
+    getQueueForDiary,
+    getSortedQueueItems,
+    publishQueueItemNow,
+    cancelQueueItem,
+    startPublishQueueProcessor,
+    stopPublishQueueProcessor,
+    processPublishQueues
   }
 })
