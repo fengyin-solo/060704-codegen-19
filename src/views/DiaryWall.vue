@@ -23,6 +23,12 @@ const showPublishQueueManager = ref(false)
 const filterState = ref<DiaryState | 'all'>('all')
 const { isOwner } = useDiary()
 
+const pendingQueueCount = computed(() => {
+  return diaryStore.activePublishQueues.reduce((count, queue) => {
+    return count + queue.items.filter(i => i.status === 'pending' || i.status === 'scheduled').length
+  }, 0)
+})
+
 const isVisiting = computed(() => !!route.params.userId)
 
 const wallOwner = computed(() => {
@@ -100,17 +106,23 @@ onMounted(() => {
         </p>
       </div>
       
-      <div class="flex gap-2">
+      <div class="flex gap-2 flex-wrap items-center">
         <button
           v-if="canCreate"
-          class="btn-pixel text-blue-400 border-blue-400"
+          class="btn-pixel relative px-5 py-2"
+          :class="pendingQueueCount > 0 ? 'text-blue-300 border-blue-400 bg-blue-500/10 animate-pulse' : 'text-blue-400 border-blue-400'"
           @click="showPublishQueueManager = true"
         >
-          📋 预约发布
+          <span class="flex items-center gap-2">
+            📋 时段预约发布
+            <span v-if="pendingQueueCount > 0" class="absolute -top-2 -right-2 bg-blue-500 text-white text-xs px-1.5 py-0.5 rounded-full font-vt323 min-w-[20px] text-center">
+              {{ pendingQueueCount }}
+            </span>
+          </span>
         </button>
         <button
           v-if="canCreate"
-          class="btn-pixel text-diary-fresh border-diary-fresh"
+          class="btn-pixel text-diary-fresh border-diary-fresh px-5 py-2"
           @click="showCreateModal = true"
         >
           ✏️ 写新日记

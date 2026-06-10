@@ -815,14 +815,27 @@ export const useDiaryStore = defineStore('diary', () => {
     if (existingItem) return null
 
     const now = globalTimeline.getTime()
+    const pendingItems = queue.items
+      .filter(i => i.status !== 'cancelled' && i.status !== 'published')
+      .sort((a, b) => a.order - b.order)
+    
     const maxOrder = queue.items.reduce((max, i) => Math.max(max, i.order), -1)
+    
+    let finalPublishAt = publishAt
+    if (!finalPublishAt && queue.intervalBetweenItems && pendingItems.length > 0) {
+      const lastScheduled = [...pendingItems].reverse().find(i => i.publishAt !== null)
+      if (lastScheduled && lastScheduled.publishAt) {
+        finalPublishAt = lastScheduled.publishAt + queue.intervalBetweenItems
+      }
+    }
+    
     const item: PublishQueueItem = {
       id: generateId(),
       diaryId,
       queueId,
       order: maxOrder + 1,
-      publishAt,
-      status: publishAt ? 'scheduled' : 'pending',
+      publishAt: finalPublishAt,
+      status: finalPublishAt ? 'scheduled' : 'pending',
       createdAt: now,
       publishedAt: null
     }
@@ -830,8 +843,8 @@ export const useDiaryStore = defineStore('diary', () => {
     queue.items.push(item)
     queue.updatedAt = now
 
-    if (publishAt) {
-      updateDiarySchedule(diaryId, { publishAt })
+    if (finalPublishAt) {
+      updateDiarySchedule(diaryId, { publishAt: finalPublishAt })
     } else if (diary.state !== DS.SCHEDULED) {
       updateDiary(diaryId, { state: DS.SCHEDULED })
     }
@@ -929,26 +942,16 @@ export const useDiaryStore = defineStore('diary', () => {
 
     if (sortedItems.length === 0) return
 
-    let baseTime: number
     const firstScheduled = sortedItems.find(i => i.publishAt !== null)
-    if (firstScheduled && firstScheduled.publishAt) {
-      baseTime = firstScheduled.publishAt
+    if (firstScheduled && firstScheduled.publishAt !== null) {
+      const baseTime = firstScheduled.publishAt
       const startIndex = sortedItems.indexOf(firstScheduled)
-      for (let i = startIndex + 1; i < sortedItems.length; i++) {
-        if (!sortedItems[i].publishAt) {
-          const calculatedTime = baseTime + queue.intervalBetweenItems * (i - startIndex)
-          sortedItems[i].publishAt = calculatedTime
-          sortedItems[i].status = 'scheduled'
-          updateDiarySchedule(sortedItems[i].diaryId, { publishAt: calculatedTime })
-        }
-      }
-      for (let i = startIndex - 1; i >= 0; i--) {
-        if (!sortedItems[i].publishAt) {
-          const calculatedTime = baseTime - queue.intervalBetweenItems * (startIndex - i)
-          sortedItems[i].publishAt = calculatedTime
-          sortedItems[i].status = 'scheduled'
-          updateDiarySchedule(sortedItems[i].diaryId, { publishAt: calculatedTime })
-        }
+      
+      for (let i = 0; i < sortedItems.length; i++) {
+        const calculatedTime = baseTime + queue.intervalBetweenItems * (i - startIndex)
+        sortedItems[i].publishAt = calculatedTime
+        sortedItems[i].status = 'scheduled'
+        updateDiarySchedule(sortedItems[i].diaryId, { publishAt: calculatedTime })
       }
     }
   }

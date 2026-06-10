@@ -116,8 +116,18 @@ function handleToggleQueueActive(queueId: string) {
 }
 
 function handleAddDiaryToQueue(diaryId: string) {
-  if (!selectedQueueId.value) return
-  diaryStore.addDiaryToQueue(selectedQueueId.value, diaryId)
+  if (!selectedQueueId.value || !selectedQueue.value) return
+  
+  const pendingItems = selectedQueue.value.items.filter(
+    i => i.status !== 'published' && i.status !== 'cancelled'
+  )
+  
+  if (selectedQueue.value.intervalBetweenItems && pendingItems.length === 0) {
+    const initialTime = globalTimeline.getTime() + 50
+    diaryStore.addDiaryToQueue(selectedQueueId.value, diaryId, initialTime)
+  } else {
+    diaryStore.addDiaryToQueue(selectedQueueId.value, diaryId)
+  }
 }
 
 function handleRemoveFromQueue(diaryId: string) {
@@ -324,17 +334,35 @@ watch(queues, (newQueues) => {
               </div>
             </div>
 
-            <div v-if="selectedQueue.intervalBetweenItems" class="p-3 rounded bg-blue-500/10 border border-blue-500/30">
+            <div class="p-3 rounded bg-blue-500/10 border border-blue-500/30">
               <p class="font-vt323 text-blue-400 text-sm">
-                ⏱️ 自动排程间隔: 每篇日记间隔 <span class="text-white">+{{ selectedQueue.intervalBetweenItems }}</span> 时间单位
+                ⏱️ 自动排程间隔: 
+                <span v-if="selectedQueue.intervalBetweenItems" class="text-white">
+                  每篇日记间隔 +{{ selectedQueue.intervalBetweenItems }} 时间单位
+                </span>
+                <span v-else class="text-yellow-400">
+                  未启用（建议在创建队列时设置间隔以自动排程）
+                </span>
               </p>
               <p class="text-gray-400 font-vt323 text-xs mt-1">
-                为任意一篇日记设定发布时间后，其余日记将按顺序自动计算发布时间
+                <span v-if="selectedQueue.intervalBetweenItems">
+                  ✨ 调整排队顺序后，所有日记的发布时间会按新次序自动重新计算
+                </span>
+                <span v-else>
+                  可在队列设置中启用自动间隔，或手动为每篇日记设置发布时间
+                </span>
               </p>
             </div>
 
             <div class="ascii-divider">
               ----------------------------------------------------------------
+            </div>
+
+            <div v-if="sortedItems.length > 0" class="flex items-center justify-between text-xs font-vt323 text-gray-400 px-1">
+              <span>📋 发布队列（从上到下按顺序发布）</span>
+              <span v-if="selectedQueue.intervalBetweenItems" class="text-blue-400">
+                🔄 排序后时间自动更新
+              </span>
             </div>
 
             <div v-if="sortedItems.length === 0" class="text-center py-12">
@@ -362,23 +390,39 @@ watch(queues, (newQueues) => {
               >
                 <div class="flex items-center gap-3">
                   <div class="flex flex-col items-center gap-1">
-                    <button
-                      class="w-6 h-6 flex items-center justify-center text-gray-400 hover:text-white disabled:opacity-30"
-                      :disabled="index === 0 || item.status === 'published' || item.status === 'cancelled'"
-                      @click="handleMoveUp(item.diaryId)"
-                    >
-                      ▲
-                    </button>
-                    <span class="font-vt323 text-lg text-white w-8 text-center">
-                      {{ index + 1 }}
-                    </span>
-                    <button
-                      class="w-6 h-6 flex items-center justify-center text-gray-400 hover:text-white disabled:opacity-30"
-                      :disabled="index === sortedItems.length - 1 || item.status === 'published' || item.status === 'cancelled'"
-                      @click="handleMoveDown(item.diaryId)"
-                    >
-                      ▼
-                    </button>
+                    <div class="w-10 h-10 rounded bg-blue-500/20 border-2 border-blue-500 flex items-center justify-center">
+                      <span class="font-vt323 text-xl text-blue-400">
+                        {{ index + 1 }}
+                      </span>
+                    </div>
+                    <div class="flex gap-1">
+                      <button
+                        class="w-8 h-7 flex items-center justify-center rounded text-sm font-vt323 transition-all"
+                        :class="[
+                          index === 0 || item.status === 'published' || item.status === 'cancelled'
+                            ? 'bg-gray-800 text-gray-600 cursor-not-allowed'
+                            : 'bg-gray-700 text-blue-400 hover:bg-blue-500/30 hover:text-blue-300 border border-gray-600 hover:border-blue-500'
+                        ]"
+                        :disabled="index === 0 || item.status === 'published' || item.status === 'cancelled'"
+                        @click="handleMoveUp(item.diaryId)"
+                        title="上移"
+                      >
+                        ↑
+                      </button>
+                      <button
+                        class="w-8 h-7 flex items-center justify-center rounded text-sm font-vt323 transition-all"
+                        :class="[
+                          index === sortedItems.length - 1 || item.status === 'published' || item.status === 'cancelled'
+                            ? 'bg-gray-800 text-gray-600 cursor-not-allowed'
+                            : 'bg-gray-700 text-blue-400 hover:bg-blue-500/30 hover:text-blue-300 border border-gray-600 hover:border-blue-500'
+                        ]"
+                        :disabled="index === sortedItems.length - 1 || item.status === 'published' || item.status === 'cancelled'"
+                        @click="handleMoveDown(item.diaryId)"
+                        title="下移"
+                      >
+                        ↓
+                      </button>
+                    </div>
                   </div>
 
                   <div class="flex-1 min-w-0">
